@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101418">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Decibel alert</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#101418;--panel:#1a2027;--ink:#f3f5f7;--mute:#9aa6b2;--ok:#3ecf8e;--warn:#ffd84a;--hot:#ff4d4d}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px);transition:background .15s}
+body.alarm{background:#5a0e0e}
+main{max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:16px;padding-top:16px}
+h1{font-size:22px;margin:0;font-weight:800}
+.meter{background:var(--panel);border-radius:20px;padding:20px;text-align:center}
+.big{font-size:88px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.unit{font-size:20px;color:var(--mute);font-weight:700}
+.bar{position:relative;height:22px;border-radius:11px;background:#0b0e11;margin-top:18px;overflow:hidden}
+.fill{height:100%;width:0;background:var(--ok);border-radius:11px;transition:width .08s linear,background .15s}
+.mark{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--ink)}
+.stats{display:flex;justify-content:space-between;color:var(--mute);font-size:14px;margin-top:10px}
+.stats b{color:var(--ink)}
+.status{font-weight:700;margin-top:10px;min-height:24px}
+button{font:inherit;font-weight:800;border:0;border-radius:14px;min-height:56px;font-size:18px;cursor:pointer;width:100%}
+#go{background:var(--ok);color:#06120c}
+#go.on{background:#2a323b;color:var(--ink)}
+.row{background:var(--panel);border-radius:16px;padding:14px 16px}
+.row label{display:flex;justify-content:space-between;font-weight:700}
+.row small{color:var(--mute);display:block;margin-top:4px;font-size:13px}
+input[type=range]{width:100%;height:44px;accent-color:var(--warn)}
+.toggles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.toggles label{display:flex;align-items:center;gap:10px;background:var(--panel);border-radius:14px;padding:12px;min-height:52px;font-weight:700}
+.toggles input{width:22px;height:22px;accent-color:var(--warn)}
+#err{color:var(--hot);font-weight:700}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Decibel alert</h1>
+
+  <section class="meter">
+    <div><span class="big" id="db">--</span> <span class="unit">dB</span></div>
+    <div class="bar"><div class="fill" id="fill"></div><div class="mark" id="mark"></div></div>
+    <div class="stats"><span>Peak <b id="peak">--</b></span><span>Alerts <b id="count">0</b></span><span>Avg <b id="avg">--</b></span></div>
+    <div class="status" id="status">Tap Start and allow the microphone.</div>
+  </section>
+
+  <button id="go">Start listening</button>
+  <div id="err"></div>
+
+  <div class="row">
+    <label for="thr">Alert at <span><span id="thrV">85</span> dB</span></label>
+    <input type="range" id="thr" min="40" max="120" value="85">
+  </div>
+
+  <div class="row">
+    <label for="hold">Must stay loud for <span><span id="holdV">0.5</span> s</span></label>
+    <input type="range" id="hold" min="0" max="5" step="0.1" value="0.5">
+    <small>Stops a single clap or door slam from setting it off.</small>
+  </div>
+
+  <div class="row">
+    <label for="cool">Wait between alerts <span><span id="coolV">5</span> s</span></label>
+    <input type="range" id="cool" min="1" max="60" value="5">
+  </div>
+
+  <div class="row">
+    <label for="cal">Calibration offset <span><span id="calV">94</span></span></label>
+    <input type="range" id="cal" min="60" max="130" value="94">
+    <small>Phone mics aren't calibrated. Compare with a real sound meter or meter app and nudge this until the numbers match.</small>
+  </div>
+
+  <div class="toggles">
+    <label><input type="checkbox" id="beep" checked> Beep</label>
+    <label><input type="checkbox" id="vib" checked> Vibrate</label>
+    <label><input type="checkbox" id="flash" checked> Flash screen</label>
+    <label><input type="checkbox" id="wake" checked> Keep screen on</label>
+  </div>
+
+  <button id="reset" style="background:#2a323b;color:var(--ink)">Reset peak &amp; count</button>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const ids=['thr','hold','cool','cal','beep','vib','flash','wake'];
+const MIN=30,MAX=130;
+let ctx,an,stream,buf,raf,wl,running=false;
+let peak=-Infinity,count=0,sum=0,n=0,loudSince=0,lastAlert=0,smooth=null;
+
+// remember settings
+try{const s=JSON.parse(localStorage.getItem('dbAlert')||'{}');ids.forEach(i=>{if(i in s){const e=$(i);e.type==='checkbox'?e.checked=s[i]:e.value=s[i]}})}catch(e){}
+const save=()=>{try{const s={};ids.forEach(i=>{const e=$(i);s[i]=e.type==='checkbox'?e.checked:e.value});localStorage.setItem('dbAlert',JSON.stringify(s))}catch(e){}};
+const labels=()=>{$('thrV').textContent=$('thr').value;$('holdV').textContent=(+$('hold').value).toFixed(1);$('coolV').textContent=$('cool').value;$('calV').textContent='+'+$('cal').value;$('mark').style.left=pct(+$('thr').value)+'%'};
+const pct=d=>Math.max(0,Math.min(100,(d-MIN)/(MAX-MIN)*100));
+ids.forEach(i=>$(i).addEventListener('input',()=>{labels();save();if(i==='wake')wake()}));
+labels();
+
+async function wake(){
+  try{
+    if(running&&$('wake').checked&&'wakeLock' in navigator){if(!wl)wl=await navigator.wakeLock.request('screen');wl.addEventListener?.('release',()=>wl=null)}
+    else if(wl){await wl.release();wl=null}
+  }catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});
+
+function beep(){
+  if(!ctx)return;
+  const t=ctx.currentTime;
+  [0,0.25,0.5].forEach(o=>{
+    const osc=ctx.createOscillator(),g=ctx.createGain();
+    osc.type='square';osc.frequency.value=1200;
+    g.gain.setValueAtTime(0.0001,t+o);g.gain.exponentialRampToValueAtTime(0.4,t+o+0.01);g.gain.exponentialRampToValueAtTime(0.0001,t+o+0.18);
+    osc.connect(g).connect(ctx.destination);osc.start(t+o);osc.stop(t+o+0.2);
+  });
+}
+
+function alarm(db){
+  count++;$('count').textContent=count;
+  $('status').textContent='LOUD! '+db.toFixed(0)+' dB at '+new Date().toLocaleTimeString();
+  if($('beep').checked)beep();
+  if($('vib').checked&&navigator.vibrate)navigator.vibrate([300,100,300]);
+  if($('flash').checked){document.body.classList.add('alarm');setTimeout(()=>document.body.classList.remove('alarm'),1500)}
+}
+
+function loop(){
+  an.getFloatTimeDomainData(buf);
+  let s=0;for(let i=0;i<buf.length;i++)s+=buf[i]*buf[i];
+  const rms=Math.sqrt(s/buf.length);
+  const raw=20*Math.log10(Math.max(rms,1e-8))+ +$('cal').value;
+  smooth=smooth===null?raw:smooth*0.8+raw*0.2;
+  const db=Math.max(0,smooth);
+  $('db').textContent=db.toFixed(0);
+  const thr=+$('thr').value;
+  $('fill').style.width=pct(db)+'%';
+  $('fill').style.background=db>=thr?'var(--hot)':db>=thr-10?'var(--warn)':'var(--ok)';
+  if(db>peak){peak=db;$('peak').textContent=db.toFixed(0)}
+  sum+=db;n++;if(n%15===0)$('avg').textContent=(sum/n).toFixed(0);
+  const now=performance.now();
+  if(db>=thr){
+    if(!loudSince)loudSince=now;
+    if(now-loudSince>=$('hold').value*1000&&now-lastAlert>=$('cool').value*1000){lastAlert=now;alarm(db)}
+  }else loudSince=0;
+  raf=requestAnimationFrame(loop);
+}
+
+async function start(){
+  $('err').textContent='';
+  if(!navigator.mediaDevices?.getUserMedia){$('err').textContent='This browser can\'t use the mic here. The page must be opened over https://.';return}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){$('err').textContent='Microphone blocked: '+e.message+'. Allow mic access in your browser settings and try again.';return}
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  await ctx.resume();
+  an=ctx.createAnalyser();an.fftSize=2048;
+  buf=new Float32Array(an.fftSize);
+  ctx.createMediaStreamSource(stream).connect(an);
+  running=true;$('go').textContent='Stop listening';$('go').classList.add('on');
+  $('status').textContent='Listening…';
+  wake();loop();
+}
+
+function stop(){
+  running=false;cancelAnimationFrame(raf);
+  stream?.getTracks().forEach(t=>t.stop());ctx?.close();ctx=null;smooth=null;
+  $('go').textContent='Start listening';$('go').classList.remove('on');
+  $('status').textContent='Stopped.';$('db').textContent='--';$('fill').style.width='0';
+  wake();
+}
+
+$('go').addEventListener('click',()=>running?stop():start());
+$('reset').addEventListener('click',()=>{peak=-Infinity;count=0;sum=0;n=0;$('peak').textContent='--';$('count').textContent='0';$('avg').textContent='--'});
+}
+</script>
+</body>
+</html>
